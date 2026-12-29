@@ -38,7 +38,21 @@ export const requestWithRetry = async <T = any>(url: string, query: any, variabl
     throw lastError;
 };
 
-export interface SnapshotProposal {
+export interface AuthoredProposal {
+    author: string;
+    space: {
+        admins: string[];
+        members: string[];
+    };
+}
+
+// Some spaces let anyone with enough voting power open a proposal, so only
+// proposals from the space's own admins and members can be trusted. Missing
+// roles must throw: treating our own proposals as foreign would mirror them twice.
+export const isFromSpaceMember = ({ author, space }: AuthoredProposal): boolean =>
+    [...space.admins, ...space.members].some((address) => address.toLowerCase() === author.toLowerCase());
+
+export interface SnapshotProposal extends AuthoredProposal {
     id: string;
     start: number;
     end: number;
@@ -50,6 +64,8 @@ export interface SnapshotProposal {
     snapshot: number;
     space: {
         id: string;
+        admins: string[];
+        members: string[];
     }
 }
 
@@ -60,6 +76,7 @@ const QUERY_SD = gql`
 			start
 			end
 			title
+			author
 			body
 			type
 			created
@@ -67,6 +84,8 @@ const QUERY_SD = gql`
 			snapshot
 			space {
 				id
+				admins
+				members
 			}
 		}
 	}
@@ -74,5 +93,5 @@ const QUERY_SD = gql`
 
 export const fetchSDProposal = async ({ space }: any): Promise<SnapshotProposal[]> => {
     const result = (await requestWithRetry(`${SNAPSHOT_URL}/graphql`, QUERY_SD, { spaces: [space] })) as any;
-    return result.proposals;
+    return result.proposals.filter(isFromSpaceMember);
 };
