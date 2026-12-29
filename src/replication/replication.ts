@@ -12,7 +12,7 @@ import * as lodhash from 'lodash';
 import * as linkify from "linkifyjs";
 import CurveVoterABI from '../../abis/CurveVoter.json';
 import AngleGovernorABI from '../../abis/AngleGovernor.json';
-import { createPublicClient, encodeFunctionData, getAddress, hexToBigInt, http, parseAbi, parseEther, parseUnits } from "viem";
+import { createPublicClient, encodeFunctionData, formatEther, getAddress, hexToBigInt, http, parseAbi, parseEther, parseUnits } from "viem";
 import * as chains from 'viem/chains'
 import { ANGLE_ONCHAIN_SUBGRAPH_URL, CHAIN_ID_TO_RPC, MS_ADDRESS } from "../../utils/constants";
 import { SafeTransactionHelper, TenderlyConfig } from "../../utils/safe-proposer/safe-transaction";
@@ -837,6 +837,8 @@ const getProposalMessageForOperationChannelForOneSpace = async (proposal: Propos
     return {
         text,
         proposalTitle: proposal.title,
+        proposalId: proposal.id,
+        space,
         deadline,
         payload,
         args,
@@ -873,6 +875,79 @@ const sendTelegramMsgInSDGovChannel = async (message: string) => {
 interface ProposalFetched {
     id: string;
     ts: number;
+}
+
+interface PendingVote {
+    space: string;
+    proposalId: string;
+    title: string;
+    deadline: number;
+}
+
+// Kept in data/onchain_votes.json between runs
+interface OnchainVotesState {
+    pending: PendingVote[];
+    lowBalanceAlerts: Record<string, number>;
+}
+
+const GAS_ACCOUNTS = [
+    { name: "Curve/YB vote sender", address: "0x9ba4bD7B72B3a3966EFff094e2C955448f7FA5A7", min: parseEther("0.02") },
+    // The biweekly job of automation-guard requires 0.001 ETH for each of its two campaigns
+    { name: "sdCRV/sdFXN campaign helper", address: "0xF84f3AD311952Cd8bD2e777E353F7B9Fad899F8a", min: parseEther("0.002") },
+] as const;
+
+const sendErrorAlert = (message: string) => sendMessage(process.env.TG_API_KEY_BOT_ERROR, CHAT_ID_ERROR, "Replication", message);
+
+const alertLowBalances = async (lastAlerts: Record<string, number>, now: number) => {
+    const publicClient = createPublicClient({ chain: chains.mainnet, transport: http(CHAIN_ID_TO_RPC[1]) });
+
+    for (const { name, address, min } of GAS_ACCOUNTS) {
+        try {
+            const balance = await publicClient.getBalance({ address });
+            if (balance >= min) {
+                delete lastAlerts[address];
+            } else if (now - (lastAlerts[address] || 0) >= 24 * ONE_HOUR) {
+                if (await sendErrorAlert(`⛽ ${name} is low on ETH: ${formatEther(balance)} left, minimum ${formatEther(min)}\nSend ETH to ${address}`)) {
+                    lastAlerts[address] = now;
+                }
+            }
+        } catch (e) {
+            console.error(`Can't check the balance of ${name}`, e);
+        }
+    }
+}
+
+// Send again, one by one, the votes that failed in an earlier run. Returns the ones still to send.
+const retryPendingVotes = async (pending: PendingVote[], now: number): Promise<PendingVote[]> => {
+    const remaining: PendingVote[] = [];
+
+    for (const vote of pending) {
+        try {
+            const [proposal] = await getProposalById(vote.proposalId);
+            const message = proposal && await getProposalMessageForOperationChannel(proposal, spaces[vote.space], vote.space);
+            const strategy = message && strategies.find((s) => s.filterVotes([message]).length > 0);
+
+            if (strategy && await strategy.verify([message])) {
+                // Recorded since, by hand or by a transaction confirmed late
+                await sendTelegramMsgInSDGovChannel(`✅ ${vote.title}\nVote recorded on chain`);
+                continue;
+            }
+
+            if (now >= vote.deadline) {
+                await sendErrorAlert(`❌ Vote never sent, deadline passed: ${vote.title}`);
+                continue;
+            }
+
+            if (strategy && (await sendOnchainVotes([message], true)).length === 0) {
+                continue;
+            }
+        } catch (e) {
+            console.error(`Retry failed for ${vote.proposalId}`, e);
+        }
+        remaining.push(vote);
+    }
+
+    return remaining;
 }
 
 const main = async () => {
@@ -947,7 +1022,13 @@ const main = async () => {
     }
 
     // Push votes
-    await sendOnchainVotes(onchainVotes);
+    const onchainState: OnchainVotesState = JSON.parse(fs.readFileSync("./data/onchain_votes.json", { encoding: 'utf-8' }));
+    onchainState.pending = [
+        ...await retryPendingVotes(onchainState.pending, now),
+        ...await sendOnchainVotes(onchainVotes),
+    ];
+    await alertLowBalances(onchainState.lowBalanceAlerts, now);
+    fs.writeFileSync("./data/onchain_votes.json", JSON.stringify(onchainState), { encoding: 'utf-8' });
 
     // Change timestamp for the next run
     for (const space of ens) {
@@ -964,11 +1045,9 @@ const main = async () => {
     fs.writeFileSync("./data/replication_proposals.json", JSON.stringify(newProposalFetched), { encoding: 'utf-8' });
 };
 
-const sendOnchainVotes = async (onchainVotes: IProposalMessageForOperationChannel[]) => {
-    // Push votes
-    if (onchainVotes.length === 0) {
-        return
-    }
+// Returns the votes that are not recorded on chain after this attempt
+const sendOnchainVotes = async (onchainVotes: IProposalMessageForOperationChannel[], isRetry = false): Promise<PendingVote[]> => {
+    const failed: PendingVote[] = [];
 
     // Loop through each strategy (Curve, Yearn, etc.)
     for (const strategy of strategies) {
@@ -983,34 +1062,27 @@ const sendOnchainVotes = async (onchainVotes: IProposalMessageForOperationChanne
             // 2. Execute Transaction
             const tx = await strategy.execute(strategyVotes);
 
-            if (tx === undefined) {
-                const ids = strategyVotes.map((v) => v.args[0]);
-                await sendTelegramMsgInSDGovChannel(`Error when sending ${strategy.name} votes ${ids.join("/")}, check logs @chago0x @pi3rrem`);
-
-            } else if (tx !== null) {
-                // 3. Verify Votes
-                const votesOk = await strategy.verify(strategyVotes);
-
-                if (tx.status === "success" && votesOk) {
-                    // 4. Format and Send Success Message
-                    const message = strategy.formatSuccessMessage(strategyVotes, tx.transactionHash);
-                    await sendTelegramMsgInSDGovChannel(message);
-                } else {
-                    // Handling Revert or Verification failure
-                    let message = `❌ Vote${strategyVotes.length > 1 ? "s" : ""}`;
-                    // Assuming args[0] is the ID for the fallback error message
-                    message += ` ${strategyVotes.map((vote) => vote.args[0]?.toString()).join("-")} sent for ${strategy.name} but tx reverted or verify failed\n`;
-                    message += `Tx : <a href="https://etherscan.io/tx/${tx.transactionHash}">etherscan.io</a>`;
-
-                    await sendTelegramMsgInSDGovChannel(message);
-                }
+            // 3. Verify Votes
+            if (tx?.status !== "success" || !(await strategy.verify(strategyVotes))) {
+                throw new Error(tx ? `Tx https://etherscan.io/tx/${tx.transactionHash} reverted or a vote is not recorded` : "No transaction sent");
             }
+
+            // 4. Format and Send Success Message
+            await sendTelegramMsgInSDGovChannel(strategy.formatSuccessMessage(strategyVotes, tx.transactionHash));
         } catch (e: any) {
             // Global Error Handling
-            await sendMessage(process.env.TG_API_KEY_BOT_ERROR, CHAT_ID_ERROR, "Replication", e.error_description || e.message || "");
             console.log(e);
+            failed.push(...strategyVotes.map(({ space, proposalId, proposalTitle, deadline }) => ({ space, proposalId, title: proposalTitle, deadline })));
+
+            // Alert once: retries run every few minutes
+            if (!isRetry) {
+                const ids = strategyVotes.map((vote) => vote.args[0]).join("-");
+                await sendErrorAlert(`❌ ${strategy.name} vote ${ids} failed, retrying on every run until it is recorded\n${e.error_description || e.message || ""}`);
+            }
         }
     }
+
+    return failed;
 }
 
 const manualCrvVote = async () => {
