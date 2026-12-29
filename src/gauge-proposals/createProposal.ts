@@ -86,6 +86,14 @@ export abstract class CreateProposal {
         process.exitCode = 0;
     }
 
+    /**
+     * Gauge votes are cast on-chain in even Unix weeks (automation-guard, gauge-vote-even-week-check).
+     * ISO week numbers restart every January and drift from that count after a 53-week year.
+     */
+    protected isFundingWeek(): boolean {
+        return Math.floor(moment().unix() / 604800) % 2 === 0;
+    }
+
     protected extractAddress(address: string): string {
         return address.substring(0, 17) + this.SEP_DOT + address.substring(address.length - 2);
     }

@@ -23,7 +23,7 @@ export class CrvCreateProposal extends CreateProposal {
     ];
 
     public canExecute(): boolean {
-        return moment().isoWeek() % 2 !== 0;
+        return this.isFundingWeek();
     }
 
     protected getSpaceNetwork(): string {
