@@ -12,7 +12,7 @@
  */
 
 import { gql, GraphQLClient } from "graphql-request";
-import { nativeFetch } from "../mirror/request";
+import { isFromSpaceMember, nativeFetch } from "../mirror/request";
 import * as dotenv from "dotenv";
 import {
     createPublicClient, createWalletClient, encodeFunctionData,
@@ -63,7 +63,7 @@ interface Proposal {
     scores: number[];
     quorum: number;
     network: string;
-    space: { id: string; name: string; symbol: string };
+    space: { id: string; name: string; symbol: string; admins: string[]; members: string[] };
 }
 
 type VoteArg = {
@@ -84,13 +84,14 @@ const buildVoteArgs = async (): Promise<{ voteArgs: VoteArg[]; titles: Map<strin
           orderBy: "created", orderDirection: desc, first: 100
         ) {
           id title body choices start end snapshot state author created type scores quorum network
-          space { id name symbol }
+          space { id name symbol admins members }
         }
       }
     `;
 
     const { proposals: allProposals } = await graphqlClient.request<{ proposals: Proposal[] }>(query);
     const proposals = allProposals
+        .filter(isFromSpaceMember)
         .filter((p) => TARGET_IDS.includes(parseInt(p.title.split("#")[0])))
         .sort((a, b) => parseInt(a.title.split("#")[0]) - parseInt(b.title.split("#")[0]));
 

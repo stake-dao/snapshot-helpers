@@ -1,5 +1,5 @@
 import { gql, GraphQLClient } from "graphql-request";
-import { nativeFetch } from "../mirror/request";
+import { AuthoredProposal, isFromSpaceMember, nativeFetch } from "../mirror/request";
 import snapshot from "@snapshot-labs/snapshot.js";
 import { JsonRpcProvider } from "@ethersproject/providers";
 import { Wallet } from "@ethersproject/wallet";
@@ -112,8 +112,10 @@ interface Proposal {
     };
 }
 
-interface GraphQLResponse {
-    proposals: Proposal[];
+type SpaceProposal = Proposal & AuthoredProposal;
+
+interface GraphQLResponse<T = Proposal> {
+    proposals: T[];
 }
 
 interface AngleProposal {
@@ -169,7 +171,7 @@ const sendTextToTelegramChat = async (
 }
 
 const getNewProposals = async (space: string, timePerSpaces: Record<string, number>): Promise<Proposal[]> => {
-    let proposals: Proposal[] = [];
+    let proposals: SpaceProposal[] = [];
     let sec = moment().unix();
 
     while (true) {
@@ -200,12 +202,14 @@ const getNewProposals = async (space: string, timePerSpaces: Record<string, numb
                 id
                 name
                 symbol
+                admins
+                members
             }
           }
         }
       `;
 
-        const graphqlResponse: GraphQLResponse = await graphqlClient.request(query);
+        const graphqlResponse: GraphQLResponse<SpaceProposal> = await graphqlClient.request(query);
 
         // If no more proposals, it's done
         if (graphqlResponse.proposals.length === 0) {
@@ -215,6 +219,9 @@ const getNewProposals = async (space: string, timePerSpaces: Record<string, numb
         proposals = proposals.concat(graphqlResponse.proposals);
         sec = proposals[proposals.length - 1].created;
     }
+
+    // Before moving the cursor: getClosed starts from it, so a foreign proposal could hide a closed vote.
+    proposals = proposals.filter(isFromSpaceMember);
 
     if (proposals.length > 0) {
         timePerSpaces[space] = proposals[proposals.length - 1].created;
@@ -259,14 +266,16 @@ const getReminder = async (space: string, end: number): Promise<Proposal[]> => {
             id
             name
             symbol
+            admins
+            members
           }
         }
       }
     `;
 
     try {
-        const graphqlResponse: GraphQLResponse = await graphqlClient.request(query);
-        proposals = graphqlResponse.proposals;
+        const graphqlResponse: GraphQLResponse<SpaceProposal> = await graphqlClient.request(query);
+        proposals = graphqlResponse.proposals.filter(isFromSpaceMember);
     } catch (err) {
         console.error('Erreur lors de la requête GraphQL:', err);
         throw err;
@@ -313,14 +322,16 @@ const getClosed = async (space: string, timePerSpaces: Record<string, number>): 
             id
             name
             symbol
+            admins
+            members
           }
         }
       }
     `;
 
     try {
-        const graphqlResponse: GraphQLResponse = await graphqlClient.request(query);
-        proposals = graphqlResponse.proposals;
+        const graphqlResponse: GraphQLResponse<SpaceProposal> = await graphqlClient.request(query);
+        proposals = graphqlResponse.proposals.filter(isFromSpaceMember);
     } catch (err) {
         console.error('Erreur lors de la requête GraphQL:', err);
         throw err;

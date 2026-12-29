@@ -1,4 +1,4 @@
-import { SNAPSHOT_URL, nativeFetch, requestWithRetry } from "./request";
+import { SNAPSHOT_URL, isFromSpaceMember, nativeFetch, requestWithRetry } from "./request";
 import { GraphQLClient, gql } from "graphql-request";
 
 // https://github.com/snapshot-labs/snapshot.js/blob/master/src/schemas/proposal.json
@@ -68,7 +68,12 @@ query ProposalsBySpace($space: String!) {
     ) {
       id
       title
+      author
       created
+      space {
+        admins
+        members
+      }
     }
   }
 `;
@@ -81,7 +86,7 @@ export const DUPLICATE_WINDOW = 2 * 3600;
 
 export const fetchActiveProposalsInSpace = async (space: string): Promise<{ id: string; title: string; created: number }[]> => {
     const result = (await requestWithRetry(`${SNAPSHOT_URL}/graphql`, QUERY_ACTIVE_BY_SPACE, { space })) as any;
-    return result.proposals;
+    return result.proposals.filter(isFromSpaceMember);
 };
 
 // Pure: is there already an active proposal with this exact title in the space,
