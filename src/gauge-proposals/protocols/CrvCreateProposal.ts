@@ -113,6 +113,14 @@ export class CrvCreateProposal extends CreateProposal {
         }
     };
 
+    /**
+     * Coin symbols are free text. The scripts that use the vote result read the gauge address back from
+     * the choice, so it must hold a single "- 0x" and none of the words they skip.
+     */
+    private isReadable(label: string): boolean {
+        return label.split(/-\s0x/).length === 2 && !/[\r\n]|Current Weights|Paste|Total Percentage/.test(label);
+    }
+
     protected async getGauges(snapshotBlock: number): Promise<string[]> {
 
         // Using native fetch to get gauges data
@@ -155,11 +163,12 @@ export class CrvCreateProposal extends CreateProposal {
 
             const gaugeExtractedAddress = this.extractAddress(gaugeAddress);
 
+            let label: string;
             if (gauge.name.indexOf("Lending") > -1) {
                 const chainDetails = chainName.length > 0 ? `[${chainName}] ` : "";
                 const collateralName = gauge.coins.find((coin) => coin.symbol !== "crvUSD")?.symbol || "";
 
-                responses.push(`${chainDetails}Lending: Borrow crvUSD (${collateralName} collateral) (${pool}) - ${gaugeExtractedAddress.toLowerCase()}`);
+                label = `${chainDetails}Lending: Borrow crvUSD (${collateralName} collateral) (${pool}) - ${gaugeExtractedAddress.toLowerCase()}`;
             } else {
                 let shortName = gauge.coins.map((coin) => coin.symbol).join("+");
                 /*let shortName = gauge.shortName;
@@ -179,11 +188,20 @@ export class CrvCreateProposal extends CreateProposal {
                 }
 
                 if (isFundraisingGauge !== undefined) {
-                    responses.push(`${chainName}${shortName} (${isFundraisingGauge.name}) - ${gaugeExtractedAddress.toLowerCase()}`);
+                    label = `${chainName}${shortName} (${isFundraisingGauge.name}) - ${gaugeExtractedAddress.toLowerCase()}`;
                 } else {
-                    responses.push(`${chainName}${shortName} (${pool}) - ${gaugeExtractedAddress.toLowerCase()}`);
+                    label = `${chainName}${shortName} (${pool}) - ${gaugeExtractedAddress.toLowerCase()}`;
                 }
             }
+
+            if (!this.isReadable(label)) {
+                // Name the gauge by address only: its symbols are untrusted text.
+                const msg = `Gauge ${gaugeAddress} left out of the CRV proposal: its coin symbols make the choice unreadable`;
+                console.log(msg);
+                await sendMessage(process.env.TG_API_KEY_BOT_ERROR, CHAT_ID_ERROR, `Create weekly proposal`, msg);
+                continue;
+            }
+            responses.push(label);
         }
 
         return responses;
