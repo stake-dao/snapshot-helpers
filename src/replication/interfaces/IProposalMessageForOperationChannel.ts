@@ -6,4 +6,6 @@ export interface IProposalMessageForOperationChannel {
     args: any[],
     isOnchainProposal: boolean;
     proposalTitle: string;
+    proposalId: string;
+    space: string;
 }

@@ -4,7 +4,7 @@ import { privateKeyToAccount } from "viem/accounts";
 
 import { IProposalMessageForOperationChannel } from "../interfaces/IProposalMessageForOperationChannel";
 import { CURVE_OWNERSHIP_VOTER, CURVE_PARAMETER_VOTER } from "../addresses";
-import { IVotingStrategy, MIN_GAS_LIMIT } from "./IVotingStrategy";
+import { IVotingStrategy, voteGasLimit } from "./IVotingStrategy";
 import { CHAIN_ID_TO_RPC } from "../../../utils/constants";
 
 // Addresses & Constants
@@ -62,17 +62,17 @@ export class CurveVotingStrategy implements IVotingStrategy {
 
             // Gas Estimation
             const data = encodeFunctionData({ abi, functionName: 'votes', args: [args] });
-            const [gasLimit, { maxFeePerGas, maxPriorityFeePerGas }] = await Promise.all([
+            const [gasLimit, { maxFeePerGas, maxPriorityFeePerGas }, balance] = await Promise.all([
                 publicClient.estimateGas({ data, to: VOTER_CURVE_SAFE_MODULE, account }),
-                publicClient.estimateFeesPerGas()
+                publicClient.estimateFeesPerGas(),
+                publicClient.getBalance({ address: account.address })
             ]);
 
             // Add buffer
             const increase = 150n;
             const increasedMaxFeePerGas = maxFeePerGas * increase / 100n;
             const increasedMaxPriorityFeePerGas = maxPriorityFeePerGas * increase / 100n;
-            let increasedGasLimit = (gasLimit * increase) / 100n;
-            if (increasedGasLimit < MIN_GAS_LIMIT) increasedGasLimit = MIN_GAS_LIMIT;
+            const increasedGasLimit = voteGasLimit((gasLimit * increase) / 100n, increasedMaxFeePerGas, balance);
 
             const hash = await walletClient.writeContract({
                 account,

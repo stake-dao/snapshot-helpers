@@ -1,8 +1,9 @@
 import { gql, GraphQLClient } from "graphql-request";
+import { nativeFetch } from "../src/mirror/request";
 import { GraphQLResponse, Proposal } from "../src/replication/interfaces/graphql";
 
 export const getProposalById = async (id: string): Promise<Proposal[]> => {
-    const graphqlClient = new GraphQLClient('https://hub.snapshot.org/graphql');
+    const graphqlClient = new GraphQLClient('https://hub.snapshot.org/graphql', { fetch: nativeFetch });
     let proposals: Proposal[] = [];
 
     // Requête GraphQL
